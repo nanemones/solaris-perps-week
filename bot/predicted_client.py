@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 import json
 import os
@@ -78,6 +79,7 @@ class Position:
     avg_entry_price: float
     unrealized_pnl: float
     mark_price: float
+    opened_at_ts: float | None = None
 
     @property
     def is_long(self) -> bool:
@@ -287,10 +289,13 @@ class PredictedClient:
             mark_px = float(
                 item.get("mark_price")
                 or item.get("current_price")
+                or item.get("avg_cost")
                 or item.get("avg_entry_price")
                 or 0.0
             )
-            avg_entry = float(item.get("avg_entry_price") or mark_px or 0.0)
+            avg_entry = float(
+                item.get("avg_cost") or item.get("avg_entry_price") or mark_px or 0.0
+            )
             if raw_mv is not None:
                 mv = float(raw_mv)
                 if qty_float < 0.0 and mv > 0.0:
@@ -298,6 +303,15 @@ class PredictedClient:
             else:
                 mv = qty_float * mark_px
             unrealized = float(item.get("unrealized_pnl") or 0.0)
+            opened_at_ts: float | None = None
+            raw_opened = item.get("opened_at")
+            if isinstance(raw_opened, str) and raw_opened.strip():
+                try:
+                    opened_at_ts = datetime.fromisoformat(
+                        raw_opened.strip().replace("Z", "+00:00")
+                    ).timestamp()
+                except ValueError:
+                    opened_at_ts = None
             out[symbol] = Position(
                 symbol=symbol,
                 qty=qty_float,
@@ -306,6 +320,7 @@ class PredictedClient:
                 avg_entry_price=avg_entry,
                 unrealized_pnl=unrealized,
                 mark_price=mark_px,
+                opened_at_ts=opened_at_ts,
             )
         return out
 

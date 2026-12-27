@@ -19,14 +19,14 @@ Rather than taking directional market beta, **Solaris Perps** runs a **dollar-ne
   3. **Counter-Extreme Mean Reversion (`12%`):** Gentle fade when `|z24| > 2.0`.
   4. **EMA Trend Confirmation (`6%`):** Short-vs-medium EMA slope confirmation muted at extremes.
 - **Portfolio Construction & Variance Control:**
-  - Balanced 2-long / 2-short dollar-neutral basket (`|Σw| < 0.01`), inverse-volatility weighted per side.
-  - Per-leg cap at `15%` equity, max gross exposure `0.55×` equity (zero liquidation risk).
+  - Balanced 2-long / 2-short inverse-volatility-weighted basket (`|Σw| < 0.01` in neutral regimes), plus a disciplined low-variance net market tilt (`±0.15` max net exposure) when the 7-coin median 4h/24h momentum trends cleanly.
+  - Per-leg cap at `15%` equity, hard gross exposure cap `<= 0.60×` equity (`0.55×` baseline, zero liquidation risk).
   - Dynamic realized-volatility throttle tapers gross exposure down to `0.50×` during basket vol spikes (`median vol > 75%`).
-- **Execution & Risk Discipline:**
+- **Ultra-Low Turnover & Risk Discipline (v2):**
   - Exact `Decimal` quantization to each contract's `qty_increment` and `min_qty`, plus `$5` dust filtering (`is_actionable_position`) for both longs and shorts to prevent dust deadlocks.
-  - Rebalance deadband (`max($1,200, 3% equity)`) and incumbent holding hysteresis (`0.12` alpha buffer) prevent fee bleed in flat noise.
+  - **6-hour per-symbol minimum hold (`min_hold_sec = 21600`)** persisted in `STATE_PATH` (`entry_ts`), wide rebalance deadband (`max($4,500, 6% equity)`), strong incumbent holding hysteresis (`0.55` alpha buffer), and `300s` default poll cadence slash fee bleed while preserving positive carry.
   - Automatic HTTP 422 `volume_cap` clamping (`0.90 × max_qty` floored to `qty_increment`).
-  - Per-leg hard stop (`-1.2%` with 2h cooldown), daily drawdown brake (`-0.65%` halves gross exposure), and emergency flatten (`-1.4%` daily or `-2.5%` peak drawdown).
+  - Per-leg hard stop (`-1.6%` with 2h cooldown), per-leg trailing profit lock (arms at `+2.2%`, trails at `max(+1.1%, peak - 1.1%)`), daily drawdown brake (`-0.65%` halves gross exposure & disables tilt), and emergency flatten (`-1.4%` daily or `-2.5%` peak drawdown).
   - Monotonic `client_order_id` tagging (`mf1.<commit8>.<seq>`) persisted atomically in `STATE_PATH`.
 
 ## Repository Layout
@@ -57,7 +57,7 @@ CT_API_KEY=<your-key> RACE_COMMIT8=<8-hex-sha> python3 bot/runner.py --dry-run -
 CT_API_KEY=<your-key> \
 PREDICTED_API_URL=https://api.predicted.gg \
 RACE_COMMIT8=<8-hex-sha> \
-POLL_INTERVAL_SEC=120 \
+POLL_INTERVAL_SEC=300 \
 STATE_PATH=solaris_state.json \
 python3 bot/runner.py
 ```

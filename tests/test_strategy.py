@@ -27,6 +27,7 @@ from bot.strategy import (
     StrategyConfig,
     build_dollar_neutral_weights,
     compute_signals,
+    compute_trend_net_tilt,
     evaluate_portfolio,
 )
 from bot.universe import (
@@ -332,7 +333,8 @@ class TestSolarisPerpsStrategy(unittest.TestCase):
 
     def test_flip_close_first_when_exceeding_single_order_cap(self) -> None:
         features = make_balanced_universe()
-        # Existing large long on HYPE (+15k) while target is short (-15k) -> delta = -30k > 22k cap
+        now = 1_800_000_000.0
+        # Existing large long on HYPE (+15k) held > 6h while target is short (-15k) -> delta = -30k > 22k cap
         positions = {
             "HYPE-PERP.HYPERLIQUID": Position(
                 symbol="HYPE-PERP.HYPERLIQUID",
@@ -342,6 +344,7 @@ class TestSolarisPerpsStrategy(unittest.TestCase):
                 avg_entry_price=70.0,
                 unrealized_pnl=0.0,
                 mark_price=70.0,
+                opened_at_ts=now - 7 * 3600,
             )
         }
         decision = evaluate_portfolio(
@@ -349,12 +352,206 @@ class TestSolarisPerpsStrategy(unittest.TestCase):
             features=features,
             positions=positions,
             risk_state={},
-            now_ts=1_800_000_000.0,
+            now_ts=now,
         )
         hype = next(it for it in decision.intents if it.symbol == "HYPE-PERP.HYPERLIQUID")
         self.assertEqual(hype.reason, "flip_close_first")
         self.assertEqual(hype.side, "sell")
         self.assertEqual(hype.qty, Decimal("214.28"))
+
+    def test_min_hold_blocks_premature_rotate_exit_but_allows_hard_stop(self) -> None:
+        features = make_balanced_universe()
+        now = 1_800_000_000.0
+        # Existing 2L/2S basket where BTC (long) and ZEC (short) are NOT the top alpha picks,
+        # but were entered only 2 hours ago (< 6h min_hold_sec).
+        positions = {
+            "BTC-PERP.HYPERLIQUID": Position(
+                symbol="BTC-PERP.HYPERLIQUID",
+                qty=0.25,
+                qty_dec=Decimal("0.25000"),
+                market_value=12_500.0,
+                avg_entry_price=50000.0,
+                unrealized_pnl=0.0,
+                mark_price=50000.0,
+                opened_at_ts=now - 2 * 3600,
+            ),
+            "ETH-PERP.HYPERLIQUID": Position(
+                symbol="ETH-PERP.HYPERLIQUID",
+                qty=9.0,
+                qty_dec=Decimal("9.0000"),
+                market_value=14_400.0,
+                avg_entry_price=1600.0,
+                unrealized_pnl=0.0,
+                mark_price=1600.0,
+                opened_at_ts=now - 2 * 3600,
+            ),
+            "HYPE-PERP.HYPERLIQUID": Position(
+                symbol="HYPE-PERP.HYPERLIQUID",
+                qty=-210.0,
+                qty_dec=Decimal("-210.00"),
+                market_value=-14_700.0,
+                avg_entry_price=70.0,
+                unrealized_pnl=0.0,
+                mark_price=70.0,
+                opened_at_ts=now - 2 * 3600,
+            ),
+            "ZEC-PERP.HYPERLIQUID": Position(
+                symbol="ZEC-PERP.HYPERLIQUID",
+                qty=-16.0,
+                qty_dec=Decimal("-16.00"),
+                market_value=-12_800.0,
+                avg_entry_price=800.0,
+                unrealized_pnl=0.0,
+                mark_price=800.0,
+                opened_at_ts=now - 2 * 3600,
+            ),
+        }
+        risk_state: dict = {}
+        decision = evaluate_portfolio(100_000.0, features, positions, risk_state, now_ts=now)
+        # Zero churn: min_hold_sec pins all 4 legs and emits NO rotate_exit or trim orders.
+        self.assertEqual(len(decision.intents), 0, f"Unexpected churn intents: {decision.intents}")
+
+        # Now breach -1.6% hard stop on ZEC (short entered at 780, mark 800 -> -2.56%) while still < 6h.
+        positions["ZEC-PERP.HYPERLIQUID"] = Position(
+            symbol="ZEC-PERP.HYPERLIQUID",
+            qty=-16.0,
+            qty_dec=Decimal("-16.00"),
+            market_value=-12_800.0,
+            avg_entry_price=780.0,
+            unrealized_pnl=-320.0,
+            mark_price=800.0,
+            opened_at_ts=now - 2 * 3600,
+        )
+        stopped = evaluate_portfolio(100_000.0, features, positions, risk_state, now_ts=now + 300)
+        self.assertIn("ZEC-PERP.HYPERLIQUID", stopped.stopped_symbols)
+        zec_intent = next(it for it in stopped.intents if it.symbol == "ZEC-PERP.HYPERLIQUID")
+        self.assertEqual(zec_intent.reason, "leg_stop_loss")
+        self.assertEqual(zec_intent.side, "buy")
+        self.assertEqual(zec_intent.qty, Decimal("16.00"))
+
+    def test_hysteresis_and_6pct_deadband_zero_churn_on_jitter(self) -> None:
+        features = make_balanced_universe()
+        now = 1_800_000_000.0
+        # Existing 2L/2S basket already held > 8 hours (past min_hold_sec), slightly off target weight
+        # (~$11.5k vs ~$13.8k = $2.3k drift, well inside 6% = $6k deadband).
+        positions = {
+            "SOL-PERP.HYPERLIQUID": Position(
+                symbol="SOL-PERP.HYPERLIQUID",
+                qty=192.0,
+                qty_dec=Decimal("192.00"),
+                market_value=11_520.0,
+                avg_entry_price=60.0,
+                unrealized_pnl=0.0,
+                mark_price=60.0,
+                opened_at_ts=now - 8 * 3600,
+            ),
+            "ETH-PERP.HYPERLIQUID": Position(
+                symbol="ETH-PERP.HYPERLIQUID",
+                qty=9.5,
+                qty_dec=Decimal("9.5000"),
+                market_value=15_200.0,
+                avg_entry_price=1600.0,
+                unrealized_pnl=0.0,
+                mark_price=1600.0,
+                opened_at_ts=now - 8 * 3600,
+            ),
+            "HYPE-PERP.HYPERLIQUID": Position(
+                symbol="HYPE-PERP.HYPERLIQUID",
+                qty=-200.0,
+                qty_dec=Decimal("-200.00"),
+                market_value=-14_000.0,
+                avg_entry_price=70.0,
+                unrealized_pnl=0.0,
+                mark_price=70.0,
+                opened_at_ts=now - 8 * 3600,
+            ),
+            "NEAR-PERP.HYPERLIQUID": Position(
+                symbol="NEAR-PERP.HYPERLIQUID",
+                qty=-5000.0,
+                qty_dec=Decimal("-5000.0"),
+                market_value=-11_250.0,
+                avg_entry_price=2.25,
+                unrealized_pnl=0.0,
+                mark_price=2.25,
+                opened_at_ts=now - 8 * 3600,
+            ),
+        }
+        # Inject modest alpha jitter so ZEC slightly edges out NEAR in raw score without beating 0.55 hysteresis.
+        jittered = dict(features)
+        jittered["ZEC-PERP.HYPERLIQUID"] = make_feature(
+            "ZEC-PERP.HYPERLIQUID", mark_px=800.0, funding_ann=0.16, ret_4h=-0.012, ret_12h=-0.022, vol_24h=0.75
+        )
+        decision = evaluate_portfolio(100_000.0, jittered, positions, {}, now_ts=now)
+        self.assertEqual(len(decision.intents), 0, f"Expected 0 churn intents under jitter, got {decision.intents}")
+
+    def test_trailing_profit_lock_and_trend_net_tilt(self) -> None:
+        features = make_balanced_universe()
+        now = 1_800_000_000.0
+        risk_state: dict = {}
+
+        # Step 1: Long SOL enters at 60.0 and runs to 61.50 (+2.50% >= +2.2% arm).
+        feat_peak = dict(features)
+        feat_peak["SOL-PERP.HYPERLIQUID"] = make_feature(
+            "SOL-PERP.HYPERLIQUID", mark_px=61.50, funding_ann=-0.15, vol_24h=0.65
+        )
+        sol_peak = {
+            "SOL-PERP.HYPERLIQUID": Position(
+                symbol="SOL-PERP.HYPERLIQUID",
+                qty=200.0,
+                qty_dec=Decimal("200.00"),
+                market_value=12_300.0,
+                avg_entry_price=60.0,
+                unrealized_pnl=300.0,
+                mark_price=61.50,
+                opened_at_ts=now - 3600,
+            )
+        }
+        d1 = evaluate_portfolio(100_300.0, feat_peak, sol_peak, risk_state, now_ts=now)
+        self.assertNotIn("SOL-PERP.HYPERLIQUID", d1.stopped_symbols)
+        self.assertGreaterEqual(risk_state["leg_peak_ret"]["SOL-PERP.HYPERLIQUID"], 0.024)
+
+        # Step 2: SOL pulls back to 60.66 (+1.10% <= trail stop 1.40%) -> locks profit even < 6h hold!
+        feat_pull = dict(features)
+        feat_pull["SOL-PERP.HYPERLIQUID"] = make_feature(
+            "SOL-PERP.HYPERLIQUID", mark_px=60.66, funding_ann=-0.15, vol_24h=0.65
+        )
+        sol_pull = {
+            "SOL-PERP.HYPERLIQUID": Position(
+                symbol="SOL-PERP.HYPERLIQUID",
+                qty=200.0,
+                qty_dec=Decimal("200.00"),
+                market_value=12_132.0,
+                avg_entry_price=60.0,
+                unrealized_pnl=132.0,
+                mark_price=60.66,
+                opened_at_ts=now - 3600,
+            )
+        }
+        d2 = evaluate_portfolio(100_132.0, feat_pull, sol_pull, risk_state, now_ts=now + 300)
+        self.assertIn("SOL-PERP.HYPERLIQUID", d2.stopped_symbols)
+        sol_intent = next(it for it in d2.intents if it.symbol == "SOL-PERP.HYPERLIQUID")
+        self.assertEqual(sol_intent.reason, "trailing_profit_lock")
+        self.assertEqual(sol_intent.side, "sell")
+
+        # Trend-regime net tilt: strong bull across all 7 perps yields +0.15 net tilt & gross <= 0.60.
+        bull_features = {
+            sym: make_feature(
+                sym,
+                mark_px=f.mark_px,
+                funding_ann=f.funding_ann,
+                ret_4h=0.025 + f.ret_4h * 0.2,
+                ret_12h=0.04 + f.ret_12h * 0.2,
+                vol_24h=f.vol_24h,
+            )
+            for sym, f in features.items()
+        }
+        tilt = compute_trend_net_tilt(bull_features)
+        self.assertGreater(tilt, 0.05)
+        self.assertLessEqual(tilt, 0.15 + 1e-9)
+        d_bull = evaluate_portfolio(100_000.0, bull_features, {}, {}, now_ts=now)
+        self.assertGreater(d_bull.net_target, 0.05)
+        self.assertLessEqual(d_bull.net_target, 0.15 + 1e-6)
+        self.assertLessEqual(d_bull.gross_target, 0.60 + 1e-6)
 
     def test_main_py_deterministic_two_runs(self) -> None:
         with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2:

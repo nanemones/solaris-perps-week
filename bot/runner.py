@@ -117,6 +117,10 @@ def run_cycle(
                 "qty": str(pos.qty_dec),
                 "market_value": round(pos.market_value, 2),
                 "unrealized_pnl": round(pos.unrealized_pnl, 2),
+                "held_sec": round(
+                    max(0.0, time.time() - float((risk_state.get("entry_ts") or {}).get(sym, time.time()))),
+                    1,
+                ),
             }
             for sym, pos in sorted(positions.items())
         },
@@ -206,8 +210,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--poll-interval",
         type=int,
-        default=int(os.environ.get("POLL_INTERVAL_SEC", "120")),
-        help="Seconds between strategy ticks (default: $POLL_INTERVAL_SEC or 120)",
+        default=int(os.environ.get("POLL_INTERVAL_SEC", "300")),
+        help="Seconds between strategy ticks (default: $POLL_INTERVAL_SEC or 300)",
     )
     parser.add_argument(
         "--commit8",
