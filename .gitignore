@@ -1,0 +1,24 @@
+# Secrets and local environment files
+.env
+.env.*
+*.env
+.predicted-perps-env
+*secret*
+*credentials*
+
+# Runtime state and logs
+solaris_state.json
+*.state.json
+*.log
+output/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.DS_Store
